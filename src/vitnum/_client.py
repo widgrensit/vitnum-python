@@ -5,7 +5,6 @@ import math
 import os
 import random
 import re
-import socket
 import ssl
 import time
 import urllib.error
@@ -379,10 +378,10 @@ def _answer(status: int, retry_after: str | None, body: bytes) -> Receipt | Vitn
     if status in (429, 503):
         wait = _wait(retry_after)
         if wait <= _MAX_WAIT:
-            return _Retry(f"http_{status}", wait + _jitter(), None)
-        return Unavailable(f"http_{status}")
+            return _Retry(f"status_{status}", wait + _jitter(), None)
+        return Unavailable(f"status_{status}")
     if status in (502, 504):
-        return _Retry(f"http_{status}", 0.25 + _jitter(), None)
+        return _Retry(f"status_{status}", 0.25 + _jitter(), None)
     return Refused(status, _code(_decoded(body)))
 
 
@@ -453,8 +452,6 @@ def _transient(cause: BaseException) -> str | None:
         return None
     if isinstance(cause, TimeoutError):
         return "timeout"
-    if isinstance(cause, socket.gaierror):
-        return "dns"
     if isinstance(cause, (OSError, http.client.HTTPException)):
         return "connection"
     return None

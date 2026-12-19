@@ -35,8 +35,11 @@ surface with `await client.send(...)`.
 
 Errors are subclasses of `vitnum.VitnumError`: `Unauthorized`,
 `EventIdConflict`, `InvalidEvent(field, code)`, `Refused(status, code)` and
-`Unavailable(reason)`. Wrong arguments raise `TypeError` or `ValueError`
-before anything is sent.
+`Unavailable(reason)`, where `reason` is one of `status_429`, `status_502`,
+`status_503`, `status_504`, `timeout`, `connection`, `tls`, `config`,
+`malformed_receipt` or `key_unavailable` and the underlying error is the
+`__cause__`. Wrong arguments, such as both `payload` and `payload_hash`, raise
+`TypeError` or `ValueError` before anything is sent.
 
 ## Content as a commitment
 

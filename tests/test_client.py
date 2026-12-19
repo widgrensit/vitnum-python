@@ -175,7 +175,7 @@ def test_long_busy_is_not_retried(server: Server, status: int, retry_after: str)
     server.script(Reply(status, b"", {"retry-after": retry_after}), Reply())
     error = failure(Client(server.url))
     assert isinstance(error, Unavailable)
-    assert error.reason == f"http_{status}"
+    assert error.reason == f"status_{status}"
     assert len(server.seen) == 1
 
 
@@ -222,7 +222,7 @@ def test_attempts_honoured(server: Server) -> None:
     server.script(Reply(502))
     error = failure(Client(server.url, attempts=2))
     assert isinstance(error, Unavailable)
-    assert error.reason == "http_502"
+    assert error.reason == "status_502"
     assert len(server.seen) == 2
 
 
@@ -230,7 +230,7 @@ def test_single_attempt(server: Server) -> None:
     server.script(Reply(504))
     error = failure(Client(server.url, attempts=1))
     assert isinstance(error, Unavailable)
-    assert error.reason == "http_504"
+    assert error.reason == "status_504"
     assert len(server.seen) == 1
 
 
@@ -240,7 +240,7 @@ def test_deadline_stops_retries(server: Server) -> None:
     error = failure(Client(server.url, attempts=10, deadline=1.5))
     assert time.monotonic() - start < 1.5
     assert isinstance(error, Unavailable)
-    assert error.reason == "http_503"
+    assert error.reason == "status_503"
     assert len(server.seen) == 2
 
 
@@ -251,6 +251,7 @@ def test_attempt_gets_only_time_left(server: Server) -> None:
     assert time.monotonic() - start < 1.5
     assert isinstance(error, Unavailable)
     assert error.reason == "timeout"
+    assert isinstance(error.__cause__, TimeoutError)
     assert len(server.seen) == 1
 
 
@@ -291,7 +292,7 @@ def test_connection_refused_is_retried() -> None:
     assert isinstance(error.__cause__, ConnectionRefusedError)
 
 
-def test_dns_failure_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_dns_failure_is_a_retried_connection_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[object] = []
 
     def fail(*args: object, **kwargs: object) -> object:
@@ -301,7 +302,8 @@ def test_dns_failure_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket, "getaddrinfo", fail)
     error = failure(Client("https://vitnum.invalid", attempts=2))
     assert isinstance(error, Unavailable)
-    assert error.reason == "dns"
+    assert error.reason == "connection"
+    assert isinstance(error.__cause__, socket.gaierror)
     assert calls == ["vitnum.invalid", "vitnum.invalid"]
 
 
@@ -313,6 +315,7 @@ def test_bad_proxy_configuration_is_not_retried(
     error = failure(Client(server.url))
     assert isinstance(error, Unavailable)
     assert error.reason == "config"
+    assert isinstance(error.__cause__, urllib.error.URLError)
     assert server.seen == []
 
 
@@ -329,6 +332,8 @@ def test_lasting_transport_failures(error: Exception, reason: str) -> None:
     result = _failure(error)
     assert isinstance(result, Unavailable)
     assert result.reason == reason
+    assert isinstance(result.__cause__, Exception)
+    assert reason not in str(result.__cause__)
 
 
 @pytest.mark.parametrize(
@@ -336,7 +341,7 @@ def test_lasting_transport_failures(error: Exception, reason: str) -> None:
     [
         (urllib.error.URLError(TimeoutError("timed out")), "timeout"),
         (TimeoutError("timed out"), "timeout"),
-        (urllib.error.URLError(socket.gaierror(-2, "unknown")), "dns"),
+        (urllib.error.URLError(socket.gaierror(-2, "unknown")), "connection"),
         (urllib.error.URLError(ConnectionResetError()), "connection"),
         (urllib.error.URLError(ssl.SSLEOFError(8, "eof")), "connection"),
         (ssl.SSLZeroReturnError(6, "closed"), "connection"),

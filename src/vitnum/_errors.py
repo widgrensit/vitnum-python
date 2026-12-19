@@ -46,8 +46,9 @@ class Refused(VitnumError):
 class Unavailable(VitnumError):
     """No receipt could be had.
 
-    `reason` is one of `key_unavailable`, `malformed_receipt`, `http_<status>`
-    (429, 502, 503, 504), `timeout`, `connection`, `dns`, `tls` or `config`.
+    `reason` is one of `status_429`, `status_502`, `status_503`,
+    `status_504`, `timeout`, `connection` (DNS failures included), `tls`,
+    `config`, `malformed_receipt` or `key_unavailable`.
     For a transport failure the original exception is the `__cause__`,
     without its traceback.
     """
