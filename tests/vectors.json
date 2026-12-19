@@ -1,0 +1,67 @@
+{
+  "jcs_commitment_key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+  "jcs": [
+    {
+      "input": "{\"numbers\":[333333333.33333329,1E30,4.50,2e-3,0.000000000000000000000000001],\"string\":\"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\",\"literals\":[null,true,false]}",
+      "canonical": "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}",
+      "commitment": "eb95d3607adaa7d827ae6ff17d9dac4a3b7268a72cea53a305b6ee70eaa6ca84"
+    },
+    {
+      "input": "{\"b\":1,\"a\":2,\"c\":{\"z\":null,\"y\":[3,2,1]}}",
+      "canonical": "{\"a\":2,\"b\":1,\"c\":{\"y\":[3,2,1],\"z\":null}}",
+      "commitment": "96bf9cebaadda837504b93cd68b523dc842a2c780bab851c9a9029f835548baf"
+    },
+    {
+      "input": "[0,-0.0,1,-1,0.1,1e21,1e-7,1e20,1.2345678901234568e20,9007199254740991,-9007199254740991,5e-324,1.7976931348623157e308,100,1.5e300,0.000001,2.5e-7]",
+      "canonical": "[0,0,1,-1,0.1,1e+21,1e-7,100000000000000000000,123456789012345680000,9007199254740991,-9007199254740991,5e-324,1.7976931348623157e+308,100,1.5e+300,0.000001,2.5e-7]",
+      "commitment": "14abaf2d367705343a072658303dfc1b1b7899261519fac192f25f702c3e1dc6"
+    },
+    {
+      "input": "{\"\\u20ac\":\"euro\",\"\\r\":\"cr\",\"1\":\"one\",\"\\ud83d\\ude00\":\"smile\",\"\\ufb33\":\"hebrew\",\"\\u0080\":\"c1\",\"a\":\"a\"}",
+      "canonical": "{\"\\r\":\"cr\",\"1\":\"one\",\"a\":\"a\",\"\":\"c1\",\"€\":\"euro\",\"😀\":\"smile\",\"דּ\":\"hebrew\"}",
+      "commitment": "c10c601d29c89fee1aadd014a331c5d5516cbe3d3dcd75e8176f86d4a8a7277a"
+    },
+    {
+      "input": "{\"text\":\"line\\nbreak\\ttab\\u0001ctl\\u007fdel \\u00e5\\u00e4\\u00f6 \\u2028\\u2029 \\ud83d\\ude00\",\"empty\":\"\",\"nested\":{\"arr\":[],\"obj\":{}}}",
+      "canonical": "{\"empty\":\"\",\"nested\":{\"arr\":[],\"obj\":{}},\"text\":\"line\\nbreak\\ttab\\u0001ctldel åäö    😀\"}",
+      "commitment": "d041ee56a5eb97be06f62dcf7c13ba0b10a7e1ffba66e9ff369930e782e3f930"
+    },
+    {
+      "input": "{\"kind\":\"model.call\",\"tokens\":{\"in\":1200,\"out\":350},\"cost_eur\":0.0042,\"model\":\"claude\",\"ok\":true}",
+      "canonical": "{\"cost_eur\":0.0042,\"kind\":\"model.call\",\"model\":\"claude\",\"ok\":true,\"tokens\":{\"in\":1200,\"out\":350}}",
+      "commitment": "a3e1c505f5ef947da03eaea2c76281c5efc0428fdf028fb6e3513ff474f0ddd9"
+    }
+  ],
+  "jcs_must_refuse": [
+    "NaN, Infinity or -Infinity",
+    "a value of a native integer type (Python int, Go int/int64/uint64, Rust i64/u64/i128, JS BigInt) whose magnitude is above 9007199254740991 (2^53 - 1); a double (float) of any finite value is fine",
+    "a string or key holding an unpaired UTF-16 surrogate",
+    "an object with two equal keys after decoding"
+  ],
+  "hmac_sha256": [
+    {
+      "key_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "data": "Test Using Larger Than Block-Size Key - Hash Key First",
+      "hex": "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+    },
+    {
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "data": "",
+      "hex": "5177e637aaac0b50e5dca8bb05b0b571444bd59b9b0d834d50681af21fc14b1e"
+    }
+  ],
+  "rfc3339": [
+    {
+      "unix_micros": 0,
+      "text": "1970-01-01T00:00:00.000000Z"
+    },
+    {
+      "unix_micros": 1797689509123456,
+      "text": "2026-12-19T14:11:49.123456Z"
+    },
+    {
+      "unix_micros": 1797689509000001,
+      "text": "2026-12-19T14:11:49.000001Z"
+    }
+  ]
+}
