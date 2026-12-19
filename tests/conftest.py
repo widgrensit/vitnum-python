@@ -15,7 +15,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 KEY = "vtn_test_0123456789abcdef"
-RECEIPT = b'{"event_id":"e1","sequence_num":7,"event_hash":"ab12"}'
+HASH = "0123456789abcdef" * 4
+RECEIPT = b'{"event_id":"e1","sequence_num":7,"event_hash":"%s"}' % HASH.encode()
 
 
 @dataclass
@@ -25,6 +26,7 @@ class Reply:
     headers: dict[str, str] = field(default_factory=dict)
     hang: float = 0.0
     close: bool = False
+    length: bool = True
 
 
 @dataclass
@@ -81,9 +83,15 @@ class Server:
                 self.send_response(reply.status)
                 for name, value in reply.headers.items():
                     self.send_header(name, value)
-                self.send_header("content-length", str(len(reply.body)))
+                if reply.length:
+                    self.send_header("content-length", str(len(reply.body)))
                 self.end_headers()
                 self.wfile.write(reply.body)
+
+            def do_CONNECT(self) -> None:
+                server.seen.append(Seen("CONNECT", self.path, self.headers, b""))
+                self.send_response(502)
+                self.end_headers()
 
             def log_message(self, format: str, *args: object) -> None:
                 pass

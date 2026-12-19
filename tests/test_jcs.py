@@ -39,10 +39,6 @@ def test_rfc3339_vector(vector: dict[str, Any]) -> None:
     assert _rfc3339(at.astimezone(timezone(timedelta(hours=-5)))) == vector["text"]
 
 
-def test_must_refuse_list_is_covered() -> None:
-    assert len(VECTORS["jcs_must_refuse"]) == 4
-
-
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), [1.0, float("nan")]])
 def test_refuses_nonfinite(value: object) -> None:
     with pytest.raises(ValueError, match="NaN"):
@@ -162,3 +158,123 @@ def test_new_event_id() -> None:
     ids = {new_event_id() for _ in range(100)}
     assert len(ids) == 100
     assert all(re.fullmatch("[0-9a-f]{40}", i) for i in ids)
+
+
+REFUSALS: dict[str, tuple[str, list[object]]] = {
+    "NaN, Infinity": ("NaN", [float("nan"), float("inf"), float("-inf")]),
+    "native integer type": ("2\\^53", [2**53, -(2**53)]),
+    "unpaired UTF-16 surrogate": ("surrogate", ["\ud800", {"\udc00": 1}]),
+    "two equal keys": ("duplicate", [Twice()]),
+}
+
+
+@pytest.mark.parametrize("entry", VECTORS["jcs_must_refuse"])
+def test_must_refuse_entry(entry: str) -> None:
+    [(message, examples)] = [v for k, v in REFUSALS.items() if k in entry]
+    for value in examples:
+        with pytest.raises(ValueError, match=message):
+            canonical(value)
+
+
+def test_must_refuse_entries_all_known() -> None:
+    assert len(VECTORS["jcs_must_refuse"]) == len(REFUSALS)
+
+
+def nested(levels: int) -> list[Any]:
+    root: list[Any] = []
+    node = root
+    for _ in range(levels - 1):
+        child: list[Any] = []
+        node.append(child)
+        node = child
+    return root
+
+
+def test_depth_limit() -> None:
+    assert canonical(nested(1000)) == b"[" * 1000 + b"]" * 1000
+    with pytest.raises(ValueError, match="1000"):
+        canonical(nested(1001))
+    with pytest.raises(ValueError, match="1000"):
+        canonical({"a": nested(1000)})
+
+
+def test_cyclic_values_refused() -> None:
+    loop: list[Any] = []
+    loop.append(loop)
+    with pytest.raises(ValueError, match="cyclic"):
+        canonical(loop)
+    member: dict[str, Any] = {}
+    member["self"] = member
+    with pytest.raises(ValueError, match="cyclic"):
+        canonical(member)
+
+
+class Loud(float):
+    def __repr__(self) -> str:
+        return f"Loud({float(self)!r})"
+
+    def __float__(self) -> float:
+        return 99.0
+
+
+class Eleven(int):
+    def __str__(self) -> str:
+        return "eleven"
+
+    def __repr__(self) -> str:
+        return "eleven"
+
+    def __index__(self) -> int:
+        return 12
+
+
+class Shout(str):
+    def __str__(self) -> str:
+        return "SHOUT"
+
+    def translate(self, table: Any) -> str:
+        return "SHOUT"
+
+    def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+        return b"SHOUT"
+
+
+def test_subclasses_write_their_value() -> None:
+    assert canonical([Loud(1.5), Loud(2.0), Eleven(11)]) == b"[1.5,2,11]"
+    assert canonical({Shout("b"): Shout("x\n"), "a": 1}) == b'{"a":1,"b":"x\\n"}'
+
+
+def test_large_inputs_stay_linear() -> None:
+    assert len(canonical("\x01" * 1_000_000)) == 6_000_002
+    assert len(canonical(list(range(200_000)))) > 200_000
+
+
+def test_mixed_nesting() -> None:
+    value = [[1, {"b": [2.5, None]}], {"z": {}, "a": [[], "x"]}, 3]
+    assert canonical(value) == b'[[1,{"b":[2.5,null]}],{"a":[[],"x"],"z":{}},3]'
+
+
+def wrap(levels: int, inner: object, kind: str) -> object:
+    value = inner
+    for _ in range(levels):
+        value = [value] if kind == "array" else {"a": value}
+    return value
+
+
+def test_depth_vector_is_known() -> None:
+    depth = VECTORS["jcs_depth"]
+    assert depth["max_containers"] == 1000
+    assert len(depth["accepted"]) == 3
+    assert len(depth["refused"]) == 2
+
+
+def test_depth_accepted() -> None:
+    assert canonical(wrap(1000, 1, "array")) == b"[" * 1000 + b"1" + b"]" * 1000
+    assert canonical(wrap(1000, 1, "object")) == b'{"a":' * 1000 + b"1" + b"}" * 1000
+    assert canonical(wrap(999, [], "array")) == b"[" * 1000 + b"]" * 1000
+
+
+@pytest.mark.parametrize("kind", ["array", "object"])
+def test_depth_refused(kind: str) -> None:
+    with pytest.raises(ValueError, match="1000"):
+        canonical(wrap(1001, 1, kind))

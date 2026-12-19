@@ -4,6 +4,7 @@ import importlib.metadata
 import json
 import socket
 import ssl
+import threading
 import time
 import traceback
 import urllib.error
@@ -12,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
-from conftest import KEY, Reply, Server
+from conftest import HASH, KEY, RECEIPT, Reply, Server
 
 import vitnum
 from vitnum import (
@@ -26,7 +27,24 @@ from vitnum import (
     Unavailable,
     VitnumError,
 )
-from vitnum._client import _failure, _Retry, _wait
+from vitnum._client import _failure, _Retry, _wait, _Watch
+
+
+def deep(levels: int) -> list[Any]:
+    root: list[Any] = []
+    node = root
+    for _ in range(levels - 1):
+        child: list[Any] = []
+        node.append(child)
+        node = child
+    return root
+
+
+def cyclic() -> dict[str, Any]:
+    loop: dict[str, Any] = {}
+    loop["self"] = loop
+    return loop
+
 
 EVENT: dict[str, Any] = {
     "event_id": "e1",
@@ -49,7 +67,7 @@ def failure(client: Client, **extra: Any) -> VitnumError:
 
 def test_receipt_and_request(server: Server) -> None:
     receipt = send(Client(server.url))
-    assert receipt == Receipt("e1", 7, "ab12")
+    assert receipt == Receipt("e1", 7, HASH)
     [seen] = server.seen
     assert seen.method == "POST"
     assert seen.path == "/v1/events"
@@ -63,24 +81,36 @@ def test_receipt_on_200_with_labels(server: Server) -> None:
     body = {
         "event_id": "e1",
         "sequence_num": 0,
-        "event_hash": "ff",
+        "event_hash": HASH,
         "stream": "main",
         "content_mode": "hashed",
     }
     server.script(Reply(200, json.dumps(body).encode()))
-    assert send(Client(server.url)) == Receipt("e1", 0, "ff", "main", "hashed")
+    assert send(Client(server.url)) == Receipt("e1", 0, HASH, "main", "hashed")
 
 
-def test_labels_of_wrong_type_are_dropped(server: Server) -> None:
-    body = b'{"event_id":"e1","sequence_num":1,"event_hash":"ff","stream":1,"content_mode":null}'
-    server.script(Reply(201, body))
-    assert send(Client(server.url)) == Receipt("e1", 1, "ff")
+def test_null_labels_accepted(server: Server) -> None:
+    body = {"event_id": "e1", "sequence_num": 1, "event_hash": HASH}
+    server.script(Reply(201, json.dumps(body | {"stream": None, "content_mode": None}).encode()))
+    assert send(Client(server.url)) == Receipt("e1", 1, HASH)
+
+
+def test_labels_at_the_limit(server: Server) -> None:
+    body = {"event_id": "e1", "sequence_num": 1, "event_hash": HASH}
+    labels = {"stream": "s" * 64, "content_mode": "!~"}
+    server.script(Reply(201, json.dumps(body | labels).encode()))
+    assert send(Client(server.url)) == Receipt("e1", 1, HASH, "s" * 64, "!~")
 
 
 def test_receipt_is_frozen() -> None:
     receipt = Receipt("e1", 1, "ff")
     with pytest.raises(FrozenInstanceError):
         receipt.sequence_num = 2  # type: ignore[misc]
+
+
+def receipt(**fields: object) -> bytes:
+    body = {"event_id": "e1", "sequence_num": 1, "event_hash": HASH} | fields
+    return json.dumps(body).encode()
 
 
 @pytest.mark.parametrize(
@@ -90,11 +120,26 @@ def test_receipt_is_frozen() -> None:
         b"\xff\xfe",
         b"[]",
         b"{}",
-        b'{"event_id":"e1","sequence_num":-1,"event_hash":"ff"}',
-        b'{"event_id":"e1","sequence_num":true,"event_hash":"ff"}',
-        b'{"event_id":"e1","sequence_num":1.0,"event_hash":"ff"}',
-        b'{"event_id":"e1","sequence_num":1,"event_hash":5}',
-        b'{"event_id":5,"sequence_num":1,"event_hash":"ff"}',
+        receipt(sequence_num=-1),
+        receipt(sequence_num=True),
+        receipt(sequence_num=1.0),
+        receipt(sequence_num=None),
+        receipt(event_hash=5),
+        receipt(event_hash="ff"),
+        receipt(event_hash="a" * 63),
+        receipt(event_hash="a" * 65),
+        receipt(event_hash="A" * 64),
+        receipt(event_hash="g" * 64),
+        receipt(event_id=5),
+        receipt(event_id="e2"),
+        receipt(event_id="E1"),
+        receipt(stream="main\x01"),
+        receipt(stream=""),
+        receipt(stream="a b"),
+        receipt(stream=1),
+        receipt(content_mode="m" * 65),
+        receipt(content_mode="\u00e5"),
+        receipt(content_mode=False),
         b"[" * 100000,
     ],
 )
@@ -187,11 +232,14 @@ def test_long_busy_is_not_retried(server: Server, status: int, retry_after: str)
         ("2", 2.0),
         ("3", 3.0),
         ("007", 7.0),
-        ("+2", 2.0),
-        ("2.5", 2.0),
+        ("+2", 1.0),
+        ("2.5", 1.0),
         ("1x", 1.0),
         ("-1", 1.0),
-        ("-0", 0.0),
+        ("-0", 1.0),
+        (" 2 ", 2.0),
+        ("2\t", 1.0),
+        (" ", 1.0),
         (None, 1.0),
         ("", 1.0),
         ("abc", 1.0),
@@ -307,33 +355,51 @@ def test_dns_failure_is_a_retried_connection_failure(monkeypatch: pytest.MonkeyP
     assert calls == ["vitnum.invalid", "vitnum.invalid"]
 
 
-def test_bad_proxy_configuration_is_not_retried(
-    server: Server, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("http_proxy", "socks5://127.0.0.1:1")
-    monkeypatch.setenv("no_proxy", "")
-    error = failure(Client(server.url))
-    assert isinstance(error, Unavailable)
-    assert error.reason == "config"
-    assert isinstance(error.__cause__, urllib.error.URLError)
-    assert server.seen == []
+def test_http_never_uses_a_proxy(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    proxy = Server()
+    try:
+        monkeypatch.setenv("http_proxy", proxy.url)
+        monkeypatch.setenv("no_proxy", "")
+        assert send(Client(server.url)).sequence_num == 7
+        assert len(server.seen) == 1
+        assert proxy.seen == []
+    finally:
+        proxy.close()
+
+
+def test_https_uses_the_environment_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    proxy = Server()
+    try:
+        monkeypatch.setenv("https_proxy", proxy.url)
+        monkeypatch.setenv("no_proxy", "")
+        error = failure(Client("https://vitnum.example.eu", attempts=1))
+        assert isinstance(error, Unavailable)
+        assert error.reason == "connection"
+        [seen] = proxy.seen
+        assert (seen.method, seen.path) == ("CONNECT", "vitnum.example.eu:443")
+        assert "authorization" not in seen.headers
+    finally:
+        proxy.close()
 
 
 @pytest.mark.parametrize(
-    ("error", "reason"),
+    ("error", "reason", "cause"),
     [
-        (urllib.error.URLError("unknown url type: socks5"), "config"),
-        (urllib.error.URLError(ssl.SSLCertVerificationError(1, "bad cert")), "tls"),
-        (urllib.error.URLError(ssl.SSLError(1, "handshake")), "tls"),
-        (ValueError("bad header"), "config"),
+        (urllib.error.URLError("unknown url type: socks5"), "config", urllib.error.URLError),
+        (
+            urllib.error.URLError(ssl.SSLCertVerificationError(1, "bad cert")),
+            "tls",
+            ssl.SSLCertVerificationError,
+        ),
+        (urllib.error.URLError(ssl.SSLError(1, "handshake")), "tls", ssl.SSLError),
+        (ValueError("bad header"), "config", ValueError),
     ],
 )
-def test_lasting_transport_failures(error: Exception, reason: str) -> None:
+def test_lasting_transport_failures(error: Exception, reason: str, cause: type[Exception]) -> None:
     result = _failure(error)
     assert isinstance(result, Unavailable)
     assert result.reason == reason
-    assert isinstance(result.__cause__, Exception)
-    assert reason not in str(result.__cause__)
+    assert type(result.__cause__) is cause
 
 
 @pytest.mark.parametrize(
@@ -425,6 +491,12 @@ def test_occurred_at_datetime(server: Server) -> None:
         ({"payload": {"a": float("nan")}}, ValueError),
         ({"payload": {"a": object()}}, TypeError),
         ({"payload": {"a": "\ud800"}}, ValueError),
+        ({"payload": {1: "a", "1": "b"}}, TypeError),
+        ({"payload": {"a": {None: 1}}}, TypeError),
+        ({"payload": {"a": [{True: 1}]}}, TypeError),
+        ({"payload": {"a": deep(1000)}}, ValueError),
+        ({"payload": cyclic()}, ValueError),
+        ({"occurred_at": datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=1)))}, ValueError),
     ],
 )
 def test_argument_errors_send_nothing(
@@ -523,6 +595,24 @@ def test_bad_trust_options(tmp_path: Any) -> None:
         Client("https://vitnum.example.eu", cafile=tmp_path / "missing.pem")
     with pytest.raises(ValueError, match="cadata"):
         Client("https://vitnum.example.eu", cadata="not a certificate")
+    with pytest.raises(TypeError, match="cadata"):
+        Client("https://vitnum.example.eu", cadata=5)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [
+        ("cafile", ""),
+        ("cafile", "  "),
+        ("cadata", ""),
+        ("cadata", b""),
+        ("cadata", " \n"),
+        ("cadata", b"\n"),
+    ],
+)
+def test_empty_trust_option_refused(option: str, value: Any) -> None:
+    with pytest.raises(ValueError, match=f"{option} is empty"):
+        Client("https://vitnum.example.eu", **{option: value})
 
 
 def test_literal_key(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -637,7 +727,7 @@ def test_error_forms() -> None:
 
 def test_async_client(server: Server) -> None:
     client = AsyncClient(server.url)
-    assert asyncio.run(client.send(**EVENT)) == Receipt("e1", 7, "ab12")
+    assert asyncio.run(client.send(**EVENT)) == Receipt("e1", 7, HASH)
     server.script(Reply(409))
     with pytest.raises(EventIdConflict):
         asyncio.run(client.send(**EVENT))
@@ -661,3 +751,192 @@ def test_shared_between_threads(server: Server) -> None:
 
 def test_version() -> None:
     assert vitnum.__version__ == importlib.metadata.version("vitnum")
+
+
+BIG = 64 * 1024
+
+
+def padded(body: bytes, size: int) -> bytes:
+    return body[:-1] + b" " * (size - len(body)) + b"}"
+
+
+@pytest.mark.parametrize("length", [True, False])
+def test_receipt_at_the_body_limit(server: Server, length: bool) -> None:
+    server.script(Reply(201, padded(RECEIPT, BIG), length=length))
+    assert send(Client(server.url)).sequence_num == 7
+
+
+@pytest.mark.parametrize("length", [True, False])
+def test_receipt_over_the_body_limit(server: Server, length: bool) -> None:
+    server.script(Reply(201, padded(RECEIPT, BIG + 1), length=length))
+    error = failure(Client(server.url))
+    assert isinstance(error, Unavailable)
+    assert error.reason == "malformed_receipt"
+    assert len(server.seen) == 1
+
+
+@pytest.mark.parametrize("length", [True, False])
+@pytest.mark.parametrize("status", [400, 500])
+def test_error_body_over_the_limit(server: Server, status: int, length: bool) -> None:
+    server.script(Reply(status, padded(b'{"error":"nope"}', BIG + 1), length=length))
+    error = failure(Client(server.url))
+    assert isinstance(error, Refused)
+    assert (error.status, error.code) == (status, "unknown")
+    assert len(server.seen) == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (b'{"error":"invalid_event","field":"kind","code":"' + b"c" * 64 + b'"}', "c" * 64),
+        (b'{"error":"invalid_event","field":"kind","code":"' + b"c" * 65 + b'"}', "unknown"),
+        (b'{"error":"invalid_event","field":"kind","code":"too long"}', "unknown"),
+        (b'{"error":"invalid_event","field":"kind","code":""}', "unknown"),
+        (b'{"error":"invalid_event","field":"kind","code":"\\u00e5"}', "unknown"),
+    ],
+)
+def test_invalid_event_code_is_bounded(server: Server, body: bytes, expected: str) -> None:
+    server.script(Reply(400, body))
+    error = failure(Client(server.url))
+    assert isinstance(error, InvalidEvent)
+    assert (error.field, error.code) == ("kind", expected)
+
+
+@pytest.mark.parametrize("field", ["", "a b", "f" * 65, "a\tb"])
+def test_invalid_event_field_is_bounded(server: Server, field: str) -> None:
+    body = json.dumps({"error": "invalid_event", "field": field, "code": "bad"}).encode()
+    server.script(Reply(400, body))
+    error = failure(Client(server.url))
+    assert isinstance(error, Refused)
+    assert (error.status, error.code) == (400, "unknown")
+
+
+@pytest.mark.parametrize("code", ["", "a b", "e" * 65, "\u00e5", "line\nbreak"])
+@pytest.mark.parametrize("status", [400, 404])
+def test_error_code_is_bounded(server: Server, status: int, code: str) -> None:
+    server.script(Reply(status, json.dumps({"error": code}).encode()))
+    error = failure(Client(server.url))
+    assert isinstance(error, Refused)
+    assert error.code == "unknown"
+
+
+class Trickle:
+    """Answers one byte at a time, far slower than any deadline."""
+
+    def __init__(self, head: bytes, answer: bytes) -> None:
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen()
+        self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        self.head = head
+        self.answer = answer
+        self.stop = threading.Event()
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self) -> None:
+        conn, _ = self.sock.accept()
+        with conn:
+            conn.recv(65536)
+            conn.sendall(self.head)
+            for byte in self.answer:
+                if self.stop.wait(0.1):
+                    return
+                try:
+                    conn.send(bytes([byte]))
+                except OSError:
+                    return
+
+    def close(self) -> None:
+        self.stop.set()
+        self.sock.close()
+
+
+@pytest.mark.parametrize(
+    ("head", "answer"),
+    [
+        (b"", b"HTTP/1.1 201 Created\r\nX-A: " + b"a" * 200 + b"\r\n\r\n"),
+        (b"HTTP/1.1 201 Created\r\ncontent-length: 400\r\n\r\n", b" " * 400),
+        (b"HTTP/1.0 201 Created\r\n\r\n", RECEIPT + b" " * 400),
+    ],
+)
+def test_deadline_bounds_a_trickling_server(head: bytes, answer: bytes) -> None:
+    trickle = Trickle(head, answer)
+    try:
+        start = time.monotonic()
+        error = failure(Client(trickle.url, timeout=1, deadline=1.5, attempts=1))
+        assert time.monotonic() - start < 1.4
+        assert isinstance(error, Unavailable)
+        assert error.reason == "timeout"
+        assert error.__cause__ is not None
+    finally:
+        trickle.close()
+
+
+def test_slow_name_resolution_is_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    def slow(*args: object, **kwargs: object) -> object:
+        time.sleep(2)
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow)
+    start = time.monotonic()
+    error = failure(Client("https://vitnum.invalid", timeout=0.3, attempts=1))
+    assert time.monotonic() - start < 1
+    assert isinstance(error, Unavailable)
+    assert error.reason == "timeout"
+    assert isinstance(error.__cause__, TimeoutError)
+
+
+def test_key_absent_from_uncaught_exceptions(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupt(*args: object, **kwargs: object) -> object:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(http.client.HTTPConnection, "getresponse", interrupt)
+    client = Client(server.url, key=OTHER_KEY)
+    with pytest.raises(KeyboardInterrupt) as info:
+        send(client)
+    assert OTHER_KEY not in printed(info.value)
+
+
+def test_deep_payload_within_the_limit(server: Server) -> None:
+    send(Client(server.url), payload={"a": deep(400)})
+    assert server.seen[0].body.count(b"[") == 400
+
+
+def test_payload_too_deep_for_the_encoder(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    def overflow(*args: object, **kwargs: object) -> str:
+        raise RecursionError
+
+    monkeypatch.setattr(json, "dumps", overflow)
+    with pytest.raises(ValueError, match="deeply"):
+        send(Client(server.url), payload={"a": 1})
+    assert server.seen == []
+
+
+def test_async_client_uses_its_own_threads(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    names: list[str] = []
+    original = Client.send
+
+    def spy(self: Client, **event: Any) -> Receipt:
+        names.append(threading.current_thread().name)
+        return original(self, **event)
+
+    monkeypatch.setattr(Client, "send", spy)
+    asyncio.run(AsyncClient(server.url).send(**EVENT))
+    assert names[0].startswith("vitnum")
+
+
+def test_watch_shuts_a_socket_attached_late() -> None:
+    watch = _Watch(0.01)
+    time.sleep(0.1)
+    a, b = socket.socketpair()
+    with a, b:
+        watch.attach(a)
+        assert a.recv(1) == b""
+        assert watch.stop()
+
+
+def test_host_name_is_resolved(server: Server) -> None:
+    url = server.url.replace("127.0.0.1", "localhost")
+    assert send(Client(url)).sequence_num == 7

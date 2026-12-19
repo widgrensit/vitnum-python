@@ -30,6 +30,11 @@
       "input": "{\"kind\":\"model.call\",\"tokens\":{\"in\":1200,\"out\":350},\"cost_eur\":0.0042,\"model\":\"claude\",\"ok\":true}",
       "canonical": "{\"cost_eur\":0.0042,\"kind\":\"model.call\",\"model\":\"claude\",\"ok\":true,\"tokens\":{\"in\":1200,\"out\":350}}",
       "commitment": "a3e1c505f5ef947da03eaea2c76281c5efc0428fdf028fb6e3513ff474f0ddd9"
+    },
+    {
+      "input": "[1125899906842624.25,1935991305659584.25,19626323498223.3125,0.30000000000000004,4503599627370497.5,123456789.125]",
+      "canonical": "[1125899906842624.2,1935991305659584.2,19626323498223.312,0.30000000000000004,4503599627370498,123456789.125]",
+      "commitment": "1e9ff44251ea3776a6f24be130b775068c35ab5e32f50929252482c20511246d"
     }
   ],
   "jcs_must_refuse": [
@@ -38,6 +43,19 @@
     "a string or key holding an unpaired UTF-16 surrogate",
     "an object with two equal keys after decoding"
   ],
+  "jcs_depth": {
+    "max_containers": 1000,
+    "rule": "count arrays and objects only; build the value in code, not by parsing JSON",
+    "accepted": [
+      "1000 arrays around the number 1 gives \"[\" x 1000 + \"1\" + \"]\" x 1000",
+      "1000 objects {\"a\": ...} around the number 1 gives '{\"a\":' x 1000 + \"1\" + \"}\" x 1000",
+      "1000 arrays with an empty array innermost (1000 containers in all)"
+    ],
+    "refused": [
+      "1001 arrays around the number 1",
+      "1001 objects {\"a\": ...} around the number 1"
+    ]
+  },
   "hmac_sha256": [
     {
       "key_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
