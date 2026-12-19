@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
-from conftest import KEY, RECEIPT, Reply, Server
+from conftest import HASH, KEY, RECEIPT, Reply, Server
 
 import vitnum
 from vitnum import (
@@ -67,7 +67,7 @@ def failure(client: Client, **extra: Any) -> VitnumError:
 
 def test_receipt_and_request(server: Server) -> None:
     receipt = send(Client(server.url))
-    assert receipt == Receipt("e1", 7, "ab12")
+    assert receipt == Receipt("e1", 7, HASH)
     [seen] = server.seen
     assert seen.method == "POST"
     assert seen.path == "/v1/events"
@@ -81,24 +81,36 @@ def test_receipt_on_200_with_labels(server: Server) -> None:
     body = {
         "event_id": "e1",
         "sequence_num": 0,
-        "event_hash": "ff",
+        "event_hash": HASH,
         "stream": "main",
         "content_mode": "hashed",
     }
     server.script(Reply(200, json.dumps(body).encode()))
-    assert send(Client(server.url)) == Receipt("e1", 0, "ff", "main", "hashed")
+    assert send(Client(server.url)) == Receipt("e1", 0, HASH, "main", "hashed")
 
 
-def test_labels_of_wrong_type_are_dropped(server: Server) -> None:
-    body = b'{"event_id":"e1","sequence_num":1,"event_hash":"ff","stream":1,"content_mode":null}'
-    server.script(Reply(201, body))
-    assert send(Client(server.url)) == Receipt("e1", 1, "ff")
+def test_null_labels_accepted(server: Server) -> None:
+    body = {"event_id": "e1", "sequence_num": 1, "event_hash": HASH}
+    server.script(Reply(201, json.dumps(body | {"stream": None, "content_mode": None}).encode()))
+    assert send(Client(server.url)) == Receipt("e1", 1, HASH)
+
+
+def test_labels_at_the_limit(server: Server) -> None:
+    body = {"event_id": "e1", "sequence_num": 1, "event_hash": HASH}
+    labels = {"stream": "s" * 64, "content_mode": "!~"}
+    server.script(Reply(201, json.dumps(body | labels).encode()))
+    assert send(Client(server.url)) == Receipt("e1", 1, HASH, "s" * 64, "!~")
 
 
 def test_receipt_is_frozen() -> None:
     receipt = Receipt("e1", 1, "ff")
     with pytest.raises(FrozenInstanceError):
         receipt.sequence_num = 2  # type: ignore[misc]
+
+
+def receipt(**fields: object) -> bytes:
+    body = {"event_id": "e1", "sequence_num": 1, "event_hash": HASH} | fields
+    return json.dumps(body).encode()
 
 
 @pytest.mark.parametrize(
@@ -108,11 +120,26 @@ def test_receipt_is_frozen() -> None:
         b"\xff\xfe",
         b"[]",
         b"{}",
-        b'{"event_id":"e1","sequence_num":-1,"event_hash":"ff"}',
-        b'{"event_id":"e1","sequence_num":true,"event_hash":"ff"}',
-        b'{"event_id":"e1","sequence_num":1.0,"event_hash":"ff"}',
-        b'{"event_id":"e1","sequence_num":1,"event_hash":5}',
-        b'{"event_id":5,"sequence_num":1,"event_hash":"ff"}',
+        receipt(sequence_num=-1),
+        receipt(sequence_num=True),
+        receipt(sequence_num=1.0),
+        receipt(sequence_num=None),
+        receipt(event_hash=5),
+        receipt(event_hash="ff"),
+        receipt(event_hash="a" * 63),
+        receipt(event_hash="a" * 65),
+        receipt(event_hash="A" * 64),
+        receipt(event_hash="g" * 64),
+        receipt(event_id=5),
+        receipt(event_id="e2"),
+        receipt(event_id="E1"),
+        receipt(stream="main\x01"),
+        receipt(stream=""),
+        receipt(stream="a b"),
+        receipt(stream=1),
+        receipt(content_mode="m" * 65),
+        receipt(content_mode="\u00e5"),
+        receipt(content_mode=False),
         b"[" * 100000,
     ],
 )
@@ -700,7 +727,7 @@ def test_error_forms() -> None:
 
 def test_async_client(server: Server) -> None:
     client = AsyncClient(server.url)
-    assert asyncio.run(client.send(**EVENT)) == Receipt("e1", 7, "ab12")
+    assert asyncio.run(client.send(**EVENT)) == Receipt("e1", 7, HASH)
     server.script(Reply(409))
     with pytest.raises(EventIdConflict):
         asyncio.run(client.send(**EVENT))

@@ -252,3 +252,29 @@ def test_large_inputs_stay_linear() -> None:
 def test_mixed_nesting() -> None:
     value = [[1, {"b": [2.5, None]}], {"z": {}, "a": [[], "x"]}, 3]
     assert canonical(value) == b'[[1,{"b":[2.5,null]}],{"a":[[],"x"],"z":{}},3]'
+
+
+def wrap(levels: int, inner: object, kind: str) -> object:
+    value = inner
+    for _ in range(levels):
+        value = [value] if kind == "array" else {"a": value}
+    return value
+
+
+def test_depth_vector_is_known() -> None:
+    depth = VECTORS["jcs_depth"]
+    assert depth["max_containers"] == 1000
+    assert len(depth["accepted"]) == 3
+    assert len(depth["refused"]) == 2
+
+
+def test_depth_accepted() -> None:
+    assert canonical(wrap(1000, 1, "array")) == b"[" * 1000 + b"1" + b"]" * 1000
+    assert canonical(wrap(1000, 1, "object")) == b'{"a":' * 1000 + b"1" + b"}" * 1000
+    assert canonical(wrap(999, [], "array")) == b"[" * 1000 + b"]" * 1000
+
+
+@pytest.mark.parametrize("kind", ["array", "object"])
+def test_depth_refused(kind: str) -> None:
+    with pytest.raises(ValueError, match="1000"):
+        canonical(wrap(1001, 1, kind))

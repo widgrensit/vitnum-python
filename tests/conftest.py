@@ -15,7 +15,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 KEY = "vtn_test_0123456789abcdef"
-RECEIPT = b'{"event_id":"e1","sequence_num":7,"event_hash":"ab12"}'
+HASH = "0123456789abcdef" * 4
+RECEIPT = b'{"event_id":"e1","sequence_num":7,"event_hash":"%s"}' % HASH.encode()
 
 
 @dataclass

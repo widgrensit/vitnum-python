@@ -37,6 +37,7 @@ _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 _KEY = re.compile(r"vtn_[\x21-\x7e]*\Z")
 _PRINTABLE = re.compile(r"[\x21-\x7e]+\Z")
 _TEXT = re.compile(r"[\x21-\x7e]{1,64}\Z")
+_HASH = re.compile(r"[0-9a-f]{64}\Z")
 _RETRY_AFTER = re.compile(r" *(\d+) *\Z")
 _MAX_WAIT = 2.0
 _MAX_BODY = 64 * 1024
@@ -313,7 +314,7 @@ class Client:
         attempt = 1
         while True:
             timeout = max(0.001, min(self._timeout, until - time.monotonic()))
-            outcome = self._attempt(body, secret, timeout)
+            outcome = self._attempt(body, secret, timeout, event_id)
             if isinstance(outcome, Receipt):
                 return outcome
             if isinstance(outcome, VitnumError):
@@ -327,7 +328,7 @@ class Client:
             raise error
 
     def _attempt(
-        self, body: bytes, secret: _Secret, seconds: float
+        self, body: bytes, secret: _Secret, seconds: float, sent: str
     ) -> Receipt | VitnumError | _Retry:
         watch = _Watch(seconds)
         # A fresh request each time: a proxy rewrites the one it is given.
@@ -356,7 +357,7 @@ class Client:
             raise _bare(e) from None
         if late:
             return _Retry("timeout", 0.25 + _jitter(), TimeoutError("attempt timed out"))
-        return _answer(status, retry_after, answer)
+        return _answer(status, retry_after, answer, sent)
 
 
 class AsyncClient:
@@ -545,11 +546,11 @@ def _rfc3339(at: object) -> str:
 
 
 def _answer(
-    status: int, retry_after: str | None, body: bytes | None
+    status: int, retry_after: str | None, body: bytes | None, sent: str
 ) -> Receipt | VitnumError | _Retry:
     doc = _decoded(body)
     if status in (200, 201):
-        return _receipt(doc)
+        return _receipt(doc, sent)
     if status == 401:
         return Unauthorized()
     if status == 409:
@@ -579,24 +580,28 @@ def _read(response: http.client.HTTPResponse) -> bytes | None:
     return None if len(body) > _MAX_BODY else body
 
 
-def _receipt(doc: dict[str, object]) -> Receipt | Unavailable:
+def _receipt(doc: dict[str, object], sent: str) -> Receipt | Unavailable:
     event_id, seq, event_hash = doc.get("event_id"), doc.get("sequence_num"), doc.get("event_hash")
+    stream, mode = doc.get("stream"), doc.get("content_mode")
     if (
-        isinstance(event_id, str)
+        event_id == sent
+        and isinstance(event_id, str)
         and isinstance(seq, int)
         and not isinstance(seq, bool)
         and seq >= 0
         and isinstance(event_hash, str)
+        and _HASH.match(event_hash)
+        and _label(stream)
+        and _label(mode)
     ):
-        stream, mode = doc.get("stream"), doc.get("content_mode")
         return Receipt(
-            event_id,
-            seq,
-            event_hash,
-            stream if isinstance(stream, str) else None,
-            mode if isinstance(mode, str) else None,
+            event_id, seq, event_hash, cast("str | None", stream), cast("str | None", mode)
         )
     return Unavailable("malformed_receipt")
+
+
+def _label(value: object) -> bool:
+    return value is None or (isinstance(value, str) and _TEXT.match(value) is not None)
 
 
 def _decoded(body: bytes | None) -> dict[str, object]:

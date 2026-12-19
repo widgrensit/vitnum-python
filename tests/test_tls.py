@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from conftest import Pki, Reply, Server
+from conftest import HASH, Pki, Reply, Server
 
 from vitnum import Client, Receipt, Unavailable, VitnumError
 
@@ -42,7 +42,7 @@ def refused(client: Client) -> Unavailable:
 
 def test_private_ca_given_as_pem(good: Server, pki: Pki) -> None:
     good.script(Reply())
-    assert Client(good.url, cadata=pki.ca).send(**EVENT) == Receipt("e1", 7, "ab12")
+    assert Client(good.url, cadata=pki.ca).send(**EVENT) == Receipt("e1", 7, HASH)
     assert len(good.seen) == 1
 
 
