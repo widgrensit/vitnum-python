@@ -2,7 +2,6 @@ name: CI
 
 on:
   pull_request:
-    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
   push:
     branches: [main]
     paths-ignore: ['**.md', 'docs/**', 'LICENSE']
@@ -16,6 +15,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: '3.13'
@@ -30,9 +31,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.10', '3.11', '3.12', '3.13', '3.14']
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: ${{ matrix.python }}
@@ -44,6 +47,22 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv export --locked --all-groups --format requirements-txt --no-emit-project -o requirements.txt
-      - run: uvx pip-audit --strict --disable-pip -r requirements.txt
+      - run: uvx pip-audit@2.10.1 --strict --disable-pip -r requirements.txt
+
+  ci-ok:
+    if: always()
+    needs: [lint, test, audit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
