@@ -1,7 +1,9 @@
 # vitnum
 
 Python client for [Vitnum](https://vitnum.eu)'s evidence API: send AI events
-and keep the receipts. Standard library only, Python 3.10 or later.
+and keep the receipts. Standard library only, Python 3.10 or later. Python
+3.10 reached its end of life in October 2026; support for it will be dropped
+in a later release.
 
 Pre-release. The API follows the Vitnum server and may change before 1.0.
 
@@ -58,11 +60,17 @@ hashes bytes as they are.
 ## Retries, redirects and TLS
 
 Busy answers, timeouts and lost connections are retried with the same body,
-so an event is never recorded twice, until `deadline` (10 s) runs out;
-`timeout` (5 s) applies to each socket operation of an attempt. Redirects are
-not followed, the URL must be `https` except on loopback, `cafile` or `cadata`
-replace the system CA store for a private CA, and proxies come from the usual
-`https_proxy` and `no_proxy` environment variables, as in urllib.
+so an event is never recorded twice, until `deadline` (10 s) runs out.
+`timeout` (5 s) bounds each attempt in wall-clock time, name resolution and a
+server that answers one byte at a time included. Redirects are not followed.
+
+The URL must be `https` except on loopback, and plain `http` never goes
+through a proxy. For `https`, proxies come from the usual `https_proxy`
+variable, read when the client is made, while `no_proxy` is checked on each
+send. `cafile` or `cadata` replace the system CA store for a private CA; from
+Python 3.13 the standard library verifies certificates strictly (RFC 5280),
+so a private CA needs proper key usage, basic constraints and key identifier
+extensions.
 
 ## Personal data
 
