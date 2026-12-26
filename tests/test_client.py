@@ -140,6 +140,11 @@ def receipt(**fields: object) -> bytes:
         receipt(content_mode="m" * 65),
         receipt(content_mode="\u00e5"),
         receipt(content_mode=False),
+        receipt(heartbeat_interval=0),
+        receipt(heartbeat_interval=86401),
+        receipt(heartbeat_interval=True),
+        receipt(heartbeat_interval=1.5),
+        receipt(heartbeat_interval="60"),
         b"[" * 100000,
     ],
 )
@@ -158,10 +163,32 @@ def test_unauthorized(server: Server) -> None:
     assert len(server.seen) == 1
 
 
-def test_event_id_conflict(server: Server) -> None:
-    server.script(Reply(409, b"{}"))
+@pytest.mark.parametrize("body", [b"{}", b'{"error":"event_id_conflict"}'])
+def test_event_id_conflict(server: Server, body: bytes) -> None:
+    server.script(Reply(409, body))
     assert isinstance(failure(Client(server.url)), EventIdConflict)
     assert len(server.seen) == 1
+
+
+@pytest.mark.parametrize("code", ["source_closed", "source_seq_conflict", "close_not_last"])
+def test_other_409_is_refused(server: Server, code: str) -> None:
+    server.script(Reply(409, json.dumps({"error": code}).encode()))
+    error = failure(Client(server.url))
+    assert isinstance(error, Refused)
+    assert (error.status, error.code) == (409, code)
+
+
+@pytest.mark.parametrize("interval", [None, 1, 86400])
+def test_receipt_heartbeat_interval(server: Server, interval: int | None) -> None:
+    server.script(Reply(201, receipt(heartbeat_interval=interval)))
+    assert send(Client(server.url)).heartbeat_interval == interval
+
+
+@pytest.mark.parametrize("kind", ["vitnum.heartbeat", "vitnum.anything"])
+def test_reserved_kind_sends_nothing(server: Server, kind: str) -> None:
+    with pytest.raises(ValueError, match="reserved"):
+        send(Client(server.url), kind=kind)
+    assert server.seen == []
 
 
 def test_invalid_event(server: Server) -> None:

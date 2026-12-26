@@ -39,9 +39,39 @@ Errors are subclasses of `vitnum.VitnumError`: `Unauthorized`,
 `EventIdConflict`, `InvalidEvent(field, code)`, `Refused(status, code)` and
 `Unavailable(reason)`, where `reason` is one of `status_429`, `status_502`,
 `status_503`, `status_504`, `timeout`, `connection`, `tls`, `config`,
-`malformed_receipt` or `key_unavailable` and the underlying error is the
-`__cause__`. Wrong arguments, such as both `payload` and `payload_hash`, raise
-`TypeError` or `ValueError` before anything is sent.
+`malformed_receipt`, `key_unavailable` or `source_closed`, and the underlying
+error is the `__cause__`. Wrong arguments, such as both `payload` and
+`payload_hash`, raise `TypeError` or `ValueError` before anything is sent.
+
+## Number what you send
+
+A receipt proves an event arrived; it cannot show one that never did. A
+numbered source can. Make one for each AI system and send through it:
+
+```python
+with vitnum.Source(client, "claims-triage") as source:
+    receipt = source.send(
+        event_id=vitnum.new_event_id(),
+        kind="model.call",
+        occurred_at=datetime.now(timezone.utc),
+    )
+```
+
+The source makes a random id and gives each event the next number. Sending
+the same `event_id` again after `Unavailable` keeps its number, so the
+server stores it once; an event that is not well formed raises before it
+takes one. A number whose event the server refused is sent as
+`vitnum.refused`, so the chain shows a refusal there and not a gap. When the
+AI system has a heartbeat interval, which every receipt carries, a quiet
+source sends `vitnum.heartbeat` once per interval, and sends one that did
+not arrive again rather than taking new numbers through an outage.
+`close()`, or leaving the `with` block, sends `vitnum.source_closed` last;
+a process that dies without closing sends none, and the server reports the
+source silent. After a close, `send` raises `Unavailable("source_closed")`.
+Kinds starting `vitnum.` belong to the source and raise `ValueError`.
+`vitnum.AsyncSource` takes an `AsyncClient` and has the same surface with
+`await` and `async with`. A 409 other than a reused event id is
+`Refused(409, code)`, such as `source_closed`.
 
 ## Content as a commitment
 

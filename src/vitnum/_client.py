@@ -45,13 +45,18 @@ _MAX_BODY = 64 * 1024
 
 @dataclass(frozen=True)
 class Receipt:
-    """The server's receipt for a stored event."""
+    """The server's receipt for a stored event.
+
+    `heartbeat_interval` is the AI system's interval in seconds as it is now,
+    even in the receipt for a retry, or None when it has none.
+    """
 
     event_id: str
     sequence_num: int
     event_hash: str
     stream: str | None = None
     content_mode: str | None = None
+    heartbeat_interval: int | None = None
 
 
 class _Secret:
@@ -304,9 +309,22 @@ class Client:
     ) -> Receipt:
         """Send one event and return its receipt, the same one for a retry
         of a stored event. Raises a `VitnumError` when there is no receipt."""
-        body = _body(
-            event_id, ai_system, kind, occurred_at, trace_id, parent_event_id, payload, payload_hash
+        return self._post(
+            _fields(
+                event_id,
+                ai_system,
+                kind,
+                occurred_at,
+                trace_id,
+                parent_event_id,
+                payload,
+                payload_hash,
+            )
         )
+
+    def _post(self, fields: dict[str, object]) -> Receipt:
+        body = _encode(fields)
+        event_id = cast(str, fields["event_id"])
         secret = self._key or _Secret(os.environ.get(self._key_env))
         if not secret.valid():
             raise Unavailable("key_unavailable")
@@ -472,7 +490,7 @@ def _opener(
     return opener
 
 
-def _body(
+def _fields(
     event_id: object,
     ai_system: object,
     kind: object,
@@ -481,12 +499,14 @@ def _body(
     parent_event_id: object,
     payload: object,
     payload_hash: object,
-) -> bytes:
+) -> dict[str, object]:
     body: dict[str, object] = {}
     for name, value in (("event_id", event_id), ("ai_system", ai_system), ("kind", kind)):
         if not isinstance(value, str):
             raise TypeError(f"{name} must be a str")
         body[name] = value
+    if cast(str, kind).startswith("vitnum."):
+        raise ValueError("kinds starting with vitnum. are reserved for sources")
     body["occurred_at"] = _rfc3339(occurred_at)
     optional = (
         ("trace_id", trace_id),
@@ -505,6 +525,10 @@ def _body(
             raise ValueError("give payload or payload_hash, not both")
         _check_payload(payload)
         body["payload"] = dict(payload)
+    return body
+
+
+def _encode(body: dict[str, object]) -> bytes:
     try:
         text = json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     except RecursionError:
@@ -554,7 +578,10 @@ def _answer(
     if status == 401:
         return Unauthorized()
     if status == 409:
-        return EventIdConflict()
+        conflict = _code(doc)
+        if conflict in ("event_id_conflict", "unknown"):
+            return EventIdConflict()
+        return Refused(409, conflict)
     if status == 400:
         field, code = doc.get("field"), doc.get("code")
         if doc.get("error") == "invalid_event" and isinstance(field, str) and isinstance(code, str):
@@ -583,6 +610,7 @@ def _read(response: http.client.HTTPResponse) -> bytes | None:
 def _receipt(doc: dict[str, object], sent: str) -> Receipt | Unavailable:
     event_id, seq, event_hash = doc.get("event_id"), doc.get("sequence_num"), doc.get("event_hash")
     stream, mode = doc.get("stream"), doc.get("content_mode")
+    interval = doc.get("heartbeat_interval")
     if (
         event_id == sent
         and isinstance(event_id, str)
@@ -593,15 +621,27 @@ def _receipt(doc: dict[str, object], sent: str) -> Receipt | Unavailable:
         and _HASH.match(event_hash)
         and _label(stream)
         and _label(mode)
+        and _interval(interval)
     ):
         return Receipt(
-            event_id, seq, event_hash, cast("str | None", stream), cast("str | None", mode)
+            event_id,
+            seq,
+            event_hash,
+            cast("str | None", stream),
+            cast("str | None", mode),
+            cast("int | None", interval),
         )
     return Unavailable("malformed_receipt")
 
 
 def _label(value: object) -> bool:
     return value is None or (isinstance(value, str) and _TEXT.match(value) is not None)
+
+
+def _interval(value: object) -> bool:
+    return value is None or (
+        isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 86400
+    )
 
 
 def _decoded(body: bytes | None) -> dict[str, object]:
