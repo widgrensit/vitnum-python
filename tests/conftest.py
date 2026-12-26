@@ -1,7 +1,7 @@
 import ipaddress
 import ssl
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from email.message import Message
@@ -47,6 +47,7 @@ class _HTTPServer(ThreadingHTTPServer):
 class Server:
     def __init__(self, tls: ssl.SSLContext | None = None) -> None:
         self.replies: list[Reply] = [Reply()]
+        self.answer: Callable[[bytes], Reply] | None = None
         self.seen: list[Seen] = []
         self.stop = threading.Event()
         self.httpd = _HTTPServer(("127.0.0.1", 0), self._handler())
@@ -74,7 +75,7 @@ class Server:
             def do_POST(self) -> None:
                 body = self.rfile.read(int(self.headers.get("content-length", "0")))
                 server.seen.append(Seen("POST", self.path, self.headers, body))
-                reply = server._next()
+                reply = server.answer(body) if server.answer else server._next()
                 if reply.hang:
                     server.stop.wait(reply.hang)
                 if reply.close:

@@ -31,7 +31,8 @@ class InvalidEvent(VitnumError):
 class Refused(VitnumError):
     """Any other answer that retrying cannot change, redirects included.
 
-    `code` is the body's `"error"` string, or `"unknown"`.
+    `code` is the body's `"error"` string, or `"unknown"`, such as
+    `source_closed` for a 409 other than a reused event id.
     """
 
     def __init__(self, status: int, code: str) -> None:
@@ -48,7 +49,7 @@ class Unavailable(VitnumError):
 
     `reason` is one of `status_429`, `status_502`, `status_503`,
     `status_504`, `timeout`, `connection` (DNS failures included), `tls`,
-    `config`, `malformed_receipt` or `key_unavailable`.
+    `config`, `malformed_receipt`, `key_unavailable` or `source_closed`.
     For a transport failure the original exception is the `__cause__`,
     without its traceback.
     """
